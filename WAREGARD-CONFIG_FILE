@@ -1,0 +1,321 @@
+Your design is straightforward and a good use case for **WireGuard VPN**.
+
+## Proposed Network Diagram
+
+```text
+                            Internet
+                                |
+                                |
+                      Public IP (Firewall)
+                                |
+                    NAT / Port Forward UDP 51820
+                                |
+                     +-------------------+
+                     |     Firewall      |
+                     +-------------------+
+                                |
+                  Office LAN 192.168.1.0/24
+                                |
+         ------------------------------------------------
+         |                     |                        |
+         |                     |                        |
+  Internal Servers      User PCs/Printers      Ubuntu 22.04
+  192.168.1.x           192.168.1.x            WireGuard Server
+                                                192.168.1.10
+                                                VPN: 10.10.10.1/24
+                                                        |
+                                                        |
+                                             Remote VPN Users
+                                             10.10.10.2-20
+```
+
+---
+
+# Network Plan
+
+### Office LAN
+
+```text
+192.168.1.0/24
+Gateway: 192.168.1.1
+```
+
+### WireGuard VPN Network
+
+```text
+10.10.10.0/24
+
+VPN Server:
+10.10.10.1
+
+User1:
+10.10.10.2
+
+User2:
+10.10.10.3
+
+...
+User20:
+10.10.10.21
+```
+
+---
+
+# Firewall Configuration
+
+Assume:
+
+```text
+Public IP = xx.xx.xx.xx
+WireGuard Server = 192.168.1.10
+```
+
+Create NAT Rule:
+
+```text
+UDP 51820 --> 192.168.1.10:51820
+```
+
+Allow:
+
+```text
+UDP 51820
+```
+
+through the firewall.
+
+---
+
+# Ubuntu 22.04 Installation
+
+Update system:
+
+```bash
+sudo apt update
+sudo apt upgrade -y
+```
+
+Install WireGuard:
+
+```bash
+sudo apt install wireguard qrencode -y
+```
+
+---
+
+# Enable IP Forwarding
+
+Edit:
+
+```bash
+sudo nano /etc/sysctl.conf
+```
+
+Uncomment or add:
+
+```text
+net.ipv4.ip_forward=1
+```
+
+Apply:
+
+```bash
+sudo sysctl -p
+```
+
+Verify:
+
+```bash
+cat /proc/sys/net/ipv4/ip_forward
+```
+
+Output:
+
+```text
+1
+```
+
+---
+
+# Generate Server Keys
+
+```bash
+wg genkey | tee server_private.key | wg pubkey > server_public.key
+```
+
+View:
+
+```bash
+cat server_private.key
+cat server_public.key
+```
+
+---
+
+# Server Configuration
+
+Create:
+
+```bash
+sudo nano /etc/wireguard/wg0.conf
+```
+
+Example:
+
+```ini
+[Interface]
+Address = 10.10.10.1/24
+ListenPort = 51820
+PrivateKey = SERVER_PRIVATE_KEY
+
+PostUp = iptables -A FORWARD -i wg0 -j ACCEPT
+PostUp = iptables -A FORWARD -o wg0 -j ACCEPT
+PostUp = iptables -t nat -A POSTROUTING -s 10.10.10.0/24 -d 192.168.1.0/24 -j ACCEPT
+
+PostDown = iptables -D FORWARD -i wg0 -j ACCEPT
+PostDown = iptables -D FORWARD -o wg0 -j ACCEPT
+PostDown = iptables -t nat -D POSTROUTING -s 10.10.10.0/24 -d 192.168.1.0/24 -j ACCEPT
+```
+
+---
+
+# Start WireGuard
+
+```bash
+sudo systemctl enable wg-quick@wg0
+sudo systemctl start wg-quick@wg0
+```
+
+Check:
+
+```bash
+sudo wg
+```
+
+---
+
+# Create User 1
+
+Generate keys:
+
+```bash
+wg genkey | tee user1_private.key | wg pubkey > user1_public.key
+```
+
+Add peer to server:
+
+```ini
+[Peer]
+PublicKey = USER1_PUBLIC_KEY
+AllowedIPs = 10.10.10.2/32
+```
+
+Reload:
+
+```bash
+sudo wg syncconf wg0 <(wg-quick strip wg0)
+```
+
+---
+
+# User Configuration
+
+```ini
+[Interface]
+PrivateKey = USER1_PRIVATE_KEY
+Address = 10.10.10.2/24
+DNS = 192.168.1.1
+
+[Peer]
+PublicKey = SERVER_PUBLIC_KEY
+Endpoint = PUBLIC_IP:51820
+AllowedIPs = 192.168.1.0/24
+PersistentKeepalive = 25
+```
+
+This configuration allows access only to:
+
+```text
+192.168.1.0/24
+```
+
+and does not send internet traffic through the VPN.
+
+---
+
+# Recommended Security
+
+### Restrict VPN Access
+
+Only office LAN:
+
+```ini
+AllowedIPs = 192.168.1.0/24
+```
+
+### Disable Password Login
+
+Edit:
+
+```bash
+sudo nano /etc/ssh/sshd_config
+```
+
+```text
+PasswordAuthentication no
+PermitRootLogin no
+```
+
+Restart:
+
+```bash
+sudo systemctl restart ssh
+```
+
+### Enable UFW
+
+```bash
+sudo ufw allow 51820/udp
+sudo ufw allow ssh
+sudo ufw enable
+```
+
+---
+
+# Routing Requirements
+
+If your office firewall/router does **not** know about the VPN subnet, add a static route:
+
+```text
+Destination:
+10.10.10.0/24
+
+Gateway:
+192.168.1.10
+```
+
+on your firewall/router.
+
+---
+
+# Verification
+
+After VPN connection:
+
+```bash
+ping 10.10.10.1
+ping 192.168.1.1
+ping 192.168.1.100
+```
+
+Access:
+
+* RDP servers
+* File servers
+* NAS
+* ERP/CRM
+* Internal web applications
+
+over the VPN.
+
+For a production deployment with 10–20 users, I would also recommend using a web management interface such as [WG-Easy](https://wg-easy.github.io/wg-easy/latest/?utm_source=chatgpt.com) on Ubuntu. It simplifies user creation, QR-code generation, peer management, and monitoring compared to manually editing WireGuard configuration files.
